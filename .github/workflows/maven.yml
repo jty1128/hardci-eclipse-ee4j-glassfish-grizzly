@@ -13,8 +13,8 @@
 name: Eclipse Grizzly NIO CI
 
 on:
-  pull_request:
   push:
+    branches: ["hardci300-*"]
 
 jobs:
   build:
