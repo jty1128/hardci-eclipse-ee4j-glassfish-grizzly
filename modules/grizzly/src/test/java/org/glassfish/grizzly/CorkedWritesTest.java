@@ -17,6 +17,7 @@
 package org.glassfish.grizzly;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -204,14 +205,16 @@ public class CorkedWritesTest {
     }
 
     /**
-     * A closed connection with held writes rejects the write readiness notification with an error, instead of flushing
-     * the held writes or waiting for a write that can't happen.
+     * Another thread closes the connection while this thread holds a write: the close is queued behind the held write,
+     * so the connection is still open. The flush in notifyWritePossible completes the close, and the handler must then
+     * get an error, not onWritePossible().
      */
     @Test
-    public void notifyWritePossibleOnAClosedCorkedConnectionFails() throws Exception {
+    public void notifyWritePossibleFailsWhenTheFlushClosesTheConnection() throws Exception {
         final int port = TestUtils.findAvailableTcpPort();
         final CountDownLatch done = new CountDownLatch(1);
         final AtomicBoolean corked = new AtomicBoolean();
+        final AtomicBoolean openBefore = new AtomicBoolean();
         final AtomicBoolean possible = new AtomicBoolean();
         final AtomicReference<Throwable> error = new AtomicReference<>();
         final TCPNIOTransport transport = singleWorkerTransport(new BaseFilter() {
@@ -220,7 +223,14 @@ public class CorkedWritesTest {
                 final NIOConnection connection = (NIOConnection) ctx.getConnection();
                 corked.set(connection.corkWrites());
                 ctx.write(Buffers.wrap(ctx.getMemoryManager(), "reply"));
-                connection.closeSilently();
+                final Thread closer = new Thread(connection::closeSilently);
+                closer.start();
+                try {
+                    closer.join(5000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                openBefore.set(connection.isOpen());
                 ((NIOTransport) connection.getTransport()).getAsyncQueueIO().getWriter().notifyWritePossible(connection, new WriteHandler() {
                     @Override
                     public void onWritePossible() {
@@ -245,9 +255,54 @@ public class CorkedWritesTest {
             socket.getOutputStream().flush();
             assertTrue("the write handler was not notified", done.await(5, TimeUnit.SECONDS));
             assertTrue("the connection must be corked", corked.get());
-            assertTrue("the write readiness must be rejected", !possible.get());
+            assertTrue("the close must be queued behind the held write", openBefore.get());
+            assertFalse("the write readiness must be rejected", possible.get());
             assertTrue("expected an IOException but got " + error.get(), error.get() instanceof IOException);
             assertEquals("Connection is closed", error.get().getMessage());
+        } finally {
+            transport.shutdownNow();
+        }
+    }
+
+    /**
+     * The completion handler of a held write terminates the connection while the held writes are flushed by canWrite():
+     * a closed connection has no write readiness.
+     */
+    @Test
+    public void canWriteIsFalseWhenTheFlushClosesTheConnection() throws Exception {
+        final int port = TestUtils.findAvailableTcpPort();
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicBoolean corked = new AtomicBoolean();
+        final AtomicBoolean full = new AtomicBoolean();
+        final AtomicBoolean canWrite = new AtomicBoolean(true);
+        final TCPNIOTransport transport = singleWorkerTransport(new BaseFilter() {
+            @Override
+            public NextAction handleRead(final FilterChainContext ctx) throws IOException {
+                final NIOConnection connection = (NIOConnection) ctx.getConnection();
+                connection.setMaxAsyncWriteQueueSize(100);
+                corked.set(connection.corkWrites());
+                ctx.write(Buffers.wrap(ctx.getMemoryManager(), new byte[200]), new EmptyCompletionHandler<WriteResult>() {
+                    @Override
+                    public void completed(final WriteResult result) {
+                        connection.terminateSilently();
+                    }
+                });
+                full.set(connection.getAsyncWriteQueue().spaceInBytes() >= 100);
+                canWrite.set(((NIOTransport) connection.getTransport()).getAsyncQueueIO().getWriter().canWrite(connection));
+                done.countDown();
+                return ctx.getStopAction();
+            }
+        });
+        transport.bind(port);
+        transport.start();
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("localhost", port), 5000);
+            socket.getOutputStream().write("go".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            assertTrue("the handler did not finish", done.await(5, TimeUnit.SECONDS));
+            assertTrue("the connection must be corked", corked.get());
+            assertTrue("the queue must be full", full.get());
+            assertFalse("a connection closed by the flush has no write readiness", canWrite.get());
         } finally {
             transport.shutdownNow();
         }
