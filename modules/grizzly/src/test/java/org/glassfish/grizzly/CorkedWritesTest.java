@@ -41,6 +41,7 @@ import org.glassfish.grizzly.filterchain.NextAction;
 import org.glassfish.grizzly.filterchain.TransportFilter;
 import org.glassfish.grizzly.memory.Buffers;
 import org.glassfish.grizzly.nio.NIOConnection;
+import org.glassfish.grizzly.nio.NIOTransport;
 import org.glassfish.grizzly.nio.transport.TCPNIOTransport;
 import org.glassfish.grizzly.nio.transport.TCPNIOTransportBuilder;
 import org.glassfish.grizzly.strategies.SameThreadIOStrategy;
@@ -220,7 +221,7 @@ public class CorkedWritesTest {
                 corked.set(connection.corkWrites());
                 ctx.write(Buffers.wrap(ctx.getMemoryManager(), "reply"));
                 connection.closeSilently();
-                connection.getTransport().getAsyncQueueIO().getWriter().notifyWritePossible(connection, new WriteHandler() {
+                ((NIOTransport) connection.getTransport()).getAsyncQueueIO().getWriter().notifyWritePossible(connection, new WriteHandler() {
                     @Override
                     public void onWritePossible() {
                         possible.set(true);
