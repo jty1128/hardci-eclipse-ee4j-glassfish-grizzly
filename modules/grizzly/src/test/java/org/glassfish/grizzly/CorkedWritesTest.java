@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.glassfish.grizzly.asyncqueue.AsyncQueueWriter;
 import org.glassfish.grizzly.filterchain.BaseFilter;
@@ -198,6 +199,56 @@ public class CorkedWritesTest {
             } catch (SocketTimeoutException e) {
                 return "<timeout>";
             }
+        }
+    }
+
+    /**
+     * A closed connection with held writes rejects the write readiness notification with an error, instead of flushing
+     * the held writes or waiting for a write that can't happen.
+     */
+    @Test
+    public void notifyWritePossibleOnAClosedCorkedConnectionFails() throws Exception {
+        final int port = TestUtils.findAvailableTcpPort();
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicBoolean corked = new AtomicBoolean();
+        final AtomicBoolean possible = new AtomicBoolean();
+        final AtomicReference<Throwable> error = new AtomicReference<>();
+        final TCPNIOTransport transport = singleWorkerTransport(new BaseFilter() {
+            @Override
+            public NextAction handleRead(final FilterChainContext ctx) throws IOException {
+                final NIOConnection connection = (NIOConnection) ctx.getConnection();
+                corked.set(connection.corkWrites());
+                ctx.write(Buffers.wrap(ctx.getMemoryManager(), "reply"));
+                connection.closeSilently();
+                connection.getTransport().getAsyncQueueIO().getWriter().notifyWritePossible(connection, new WriteHandler() {
+                    @Override
+                    public void onWritePossible() {
+                        possible.set(true);
+                        done.countDown();
+                    }
+
+                    @Override
+                    public void onError(final Throwable t) {
+                        error.set(t);
+                        done.countDown();
+                    }
+                });
+                return ctx.getStopAction();
+            }
+        });
+        transport.bind(port);
+        transport.start();
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("localhost", port), 5000);
+            socket.getOutputStream().write("go".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            assertTrue("the write handler was not notified", done.await(5, TimeUnit.SECONDS));
+            assertTrue("the connection must be corked", corked.get());
+            assertTrue("the write readiness must be rejected", !possible.get());
+            assertTrue("expected an IOException but got " + error.get(), error.get() instanceof IOException);
+            assertEquals("Connection is closed", error.get().getMessage());
+        } finally {
+            transport.shutdownNow();
         }
     }
 
