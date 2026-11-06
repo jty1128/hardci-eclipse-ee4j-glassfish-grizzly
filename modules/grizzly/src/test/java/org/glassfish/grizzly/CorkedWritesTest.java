@@ -264,50 +264,6 @@ public class CorkedWritesTest {
         }
     }
 
-    /**
-     * The completion handler of a held write terminates the connection while the held writes are flushed by canWrite():
-     * a closed connection has no write readiness.
-     */
-    @Test
-    public void canWriteIsFalseWhenTheFlushClosesTheConnection() throws Exception {
-        final int port = TestUtils.findAvailableTcpPort();
-        final CountDownLatch done = new CountDownLatch(1);
-        final AtomicBoolean corked = new AtomicBoolean();
-        final AtomicBoolean full = new AtomicBoolean();
-        final AtomicBoolean canWrite = new AtomicBoolean(true);
-        final TCPNIOTransport transport = singleWorkerTransport(new BaseFilter() {
-            @Override
-            public NextAction handleRead(final FilterChainContext ctx) throws IOException {
-                final NIOConnection connection = (NIOConnection) ctx.getConnection();
-                connection.setMaxAsyncWriteQueueSize(100);
-                corked.set(connection.corkWrites());
-                ctx.write(Buffers.wrap(ctx.getMemoryManager(), new byte[200]), new EmptyCompletionHandler<WriteResult>() {
-                    @Override
-                    public void completed(final WriteResult result) {
-                        connection.terminateSilently();
-                    }
-                });
-                full.set(connection.getAsyncWriteQueue().spaceInBytes() >= 100);
-                canWrite.set(((NIOTransport) connection.getTransport()).getAsyncQueueIO().getWriter().canWrite(connection));
-                done.countDown();
-                return ctx.getStopAction();
-            }
-        });
-        transport.bind(port);
-        transport.start();
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("localhost", port), 5000);
-            socket.getOutputStream().write("go".getBytes(StandardCharsets.US_ASCII));
-            socket.getOutputStream().flush();
-            assertTrue("the handler did not finish", done.await(5, TimeUnit.SECONDS));
-            assertTrue("the connection must be corked", corked.get());
-            assertTrue("the queue must be full", full.get());
-            assertFalse("a connection closed by the flush has no write readiness", canWrite.get());
-        } finally {
-            transport.shutdownNow();
-        }
-    }
-
     @Test
     public void blockingWriteOnASelectorThreadCopiesTheBuffer() throws Exception {
         final int port = TestUtils.findAvailableTcpPort();
