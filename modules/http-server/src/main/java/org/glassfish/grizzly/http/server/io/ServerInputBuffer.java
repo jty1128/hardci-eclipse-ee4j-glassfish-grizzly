@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.concurrent.Executor;
 
 import org.glassfish.grizzly.Buffer;
+import org.glassfish.grizzly.ReadHandler;
 import org.glassfish.grizzly.filterchain.FilterChainContext;
 import org.glassfish.grizzly.http.HttpBrokenContent;
 import org.glassfish.grizzly.http.HttpContent;
@@ -41,12 +42,32 @@ public class ServerInputBuffer extends InputBuffer {
     private volatile boolean asyncReadStarted;
 
     /**
-     * @return whether the body of the current request has been waited for asynchronously (a {@link
-     * org.glassfish.grizzly.ReadHandler} that wasn't satisfied at once)
+     * @return whether the body of the current request is (or has been) read asynchronously through a {@link
+     * org.glassfish.grizzly.ReadHandler}: once one has been registered for the request, the request may not complete
+     * synchronously even if the handler happened to be notified immediately, so it must not go back to the thread that
+     * created it.
      * @since 5.0.4
      */
     public boolean isAsyncReadStarted() {
         return asyncReadStarted;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void notifyAvailable(final ReadHandler handler) {
+        asyncReadStarted = true;
+        super.notifyAvailable(handler);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void notifyAvailable(final ReadHandler handler, final int size) {
+        asyncReadStarted = true;
+        super.notifyAvailable(handler, size);
     }
 
     public void initialize(final Request serverRequest, final FilterChainContext ctx) {
